@@ -1,0 +1,9 @@
+# Local secrets for `npm run dev:worker` (copy to .dev.vars — never commit .dev.vars!)
+# On Cloudflare, set each with: npx wrangler secret put NAME
+GLANCE_PASSCODE=1234
+# openssl rand -hex 32
+GLANCE_SESSION_SECRET=
+# CALENDAR_ICS_URLS=
+# PHOTOS_ALBUM_URLS=
+# NEWS_FEEDS=
+# GEMINI_API_KEY=

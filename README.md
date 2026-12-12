@@ -106,6 +106,21 @@ npx vercel --prod
 
 ---
 
+#### Option 3 — Host on Cloudflare Workers
+
+The Worker in [`worker/`](./worker) is a TypeScript port of the Go handlers in `api/`. It serves the built PWA from static assets and `/api/*` from the same origin, configured by [`wrangler.jsonc`](./wrangler.jsonc).
+
+```bash
+npx wrangler login
+npx wrangler secret put GLANCE_PASSCODE        # 4-digit PIN
+npx wrangler secret put GLANCE_SESSION_SECRET  # openssl rand -hex 32
+npm run deploy                                 # build + typecheck + wrangler deploy
+```
+
+Optional data sources are secrets too (`CALENDAR_ICS_URLS`, `PHOTOS_ALBUM_URLS`, `NEWS_FEEDS`, `GEMINI_API_KEY`, `GEMINI_MODEL`), in the same formats as the table below. `config/dashboard.config.json` is bundled into the Worker: edit it and run `npm run deploy` again, and open dashboards reload on their own. For local testing, copy `.dev.vars.example` to `.dev.vars` and run `npm run dev:worker`.
+
+> The Worker always requires the PIN (like Vercel, it fails closed if `GLANCE_PASSCODE` or `GLANCE_SESSION_SECRET` is missing). If you change Go behaviour in `api/`, mirror it in `worker/api/`.
+
 ### 2. Environment Variables
 
 Set these in `.env.local` (for local hosting) or **Project Settings → Environment Variables** (for Vercel):

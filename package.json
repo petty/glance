@@ -9,18 +9,26 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "screenshots": "node scripts/screenshots.mjs",
-    "test:api": "go test -v ./..."
+    "test:api": "go test -v ./...",
+    "dev:worker": "npm run build && wrangler dev",
+    "deploy": "npm run build && tsc -p worker/tsconfig.json && wrangler deploy",
+    "typecheck:worker": "tsc -p worker/tsconfig.json"
   },
   "dependencies": {
+    "entities": "^9.0.0",
+    "luxon": "^3.7.2",
     "preact": "^10.25.4",
     "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "@types/luxon": "^3.7.6",
     "@vitejs/plugin-legacy": "^6.0.3",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.49",
     "terser": "^5.37.0",
     "typescript": "^5.7.3",
-    "vite": "^6.0.11"
+    "vite": "^6.0.11",
+    "wrangler": "^4.173.1"
   }
 }

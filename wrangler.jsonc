@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "glance",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // `npm run build` output; /api/* is handled by the Worker, everything else is static.
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+
+  // Bundle config/dashboard.config.json as raw text so its exact bytes feed the version hash.
+  "rules": [{ "type": "Text", "globs": ["**/*.json"], "fallthrough": false }],
+
+  // Gives the Worker its deployment id; mixed into the config version so open dashboards reload after each deploy.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+
+  "observability": { "enabled": true },
+
+  // Secrets (set with `npx wrangler secret put NAME`, never committed):
+  //   GLANCE_PASSCODE, GLANCE_SESSION_SECRET            required
+  //   CALENDAR_ICS_URLS, PHOTOS_ALBUM_URLS, NEWS_FEEDS   optional data sources
+  //   GEMINI_API_KEY (+ optional GEMINI_MODEL)           optional TL;DRs
+}
