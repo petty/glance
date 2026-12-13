@@ -20,7 +20,7 @@
     "weather": true,
     "stocks": true,
     "calendar": true,
-    "world": true,
+    "world": false,
     "news": true,
     "photos": true
   },
@@ -44,21 +44,21 @@
   "photos": {
     "slideIntervalSeconds": 15,
     "holidayThemes": {
-      "lunar-new-year": { "enabled": true, "start": "lunar-12-23", "end": "lunar-01-07" },
-      "lantern": { "enabled": true, "start": "lunar-01-13", "end": "lunar-01-15" },
-      "dragon-boat": { "enabled": true, "start": "lunar-05-01", "end": "lunar-05-05" },
-      "qixi": { "enabled": true, "start": "lunar-07-05", "end": "lunar-07-07" },
-      "mid-autumn": { "enabled": true, "start": "lunar-08-10", "end": "lunar-08-16" },
-      "new-year": { "enabled": true, "start": "12-27", "end": "01-02" },
-      "valentines": { "enabled": true, "start": "02-10", "end": "02-14" },
-      "st-patricks": { "enabled": true, "start": "03-14", "end": "03-17" },
-      "easter": { "enabled": true, "start": "easter-7d", "end": "easter+0d" },
-      "mothers-day": { "enabled": true, "start": "mothers-day-3d", "end": "mothers-day+0d" },
-      "fathers-day": { "enabled": true, "start": "fathers-day-3d", "end": "fathers-day+0d" },
-      "independence": { "enabled": true, "start": "07-01", "end": "07-04" },
-      "halloween": { "enabled": true, "start": "10-17", "end": "10-31" },
-      "thanksgiving": { "enabled": true, "start": "thanksgiving-3d", "end": "thanksgiving+3d" },
-      "christmas": { "enabled": true, "start": "thanksgiving+4d", "end": "12-26" }
+      "lunar-new-year": { "enabled": false, "start": "lunar-12-23", "end": "lunar-01-07" },
+      "lantern": { "enabled": false, "start": "lunar-01-13", "end": "lunar-01-15" },
+      "dragon-boat": { "enabled": false, "start": "lunar-05-01", "end": "lunar-05-05" },
+      "qixi": { "enabled": false, "start": "lunar-07-05", "end": "lunar-07-07" },
+      "mid-autumn": { "enabled": false, "start": "lunar-08-10", "end": "lunar-08-16" },
+      "new-year": { "enabled": false, "start": "12-27", "end": "01-02" },
+      "valentines": { "enabled": false, "start": "02-10", "end": "02-14" },
+      "st-patricks": { "enabled": false, "start": "03-14", "end": "03-17" },
+      "easter": { "enabled": false, "start": "easter-7d", "end": "easter+0d" },
+      "mothers-day": { "enabled": false, "start": "mothers-day-3d", "end": "mothers-day+0d" },
+      "fathers-day": { "enabled": false, "start": "fathers-day-3d", "end": "fathers-day+0d" },
+      "independence": { "enabled": false, "start": "07-01", "end": "07-04" },
+      "halloween": { "enabled": false, "start": "10-17", "end": "10-31" },
+      "thanksgiving": { "enabled": false, "start": "thanksgiving-3d", "end": "thanksgiving+3d" },
+      "christmas": { "enabled": false, "start": "thanksgiving+4d", "end": "12-26" }
     }
   },
   "world": {
@@ -67,12 +67,12 @@
   },
   "cities": [
     {
-      "id": "sunnyvale",
-      "name": "Sunnyvale",
-      "region": "CA",
-      "lat": 37.3688,
-      "lon": -122.0363,
-      "timezone": "America/Los_Angeles"
+      "id": "ashburn",
+      "name": "Ashburn",
+      "region": "VA",
+      "lat": 38.9907,
+      "lon": -77.5312,
+      "timezone": "America/New_York"
     },
     {
       "id": "los-angeles",
