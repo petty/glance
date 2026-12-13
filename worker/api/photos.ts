@@ -1,24 +1,35 @@
-// Port of api/photos.go: GET /api/photos (Google Photos shared albums) and ?locate=<ids> (EXIF GPS -> place name).
+// GET /api/photos — photos from Apple iCloud shared albums (photos.icloud.com/shared/album/<token>).
+//   ?img=<id>&v=full|tile  streams one image (Apple's download links expire after ~15 minutes, so the
+//                          browser only ever sees these stable proxy URLs)
+//   ?locate=<ids>          EXIF GPS of the originals -> place names
+//
+// Apple has no published API for these links. This follows what photos.icloud.com does for a signed-out
+// visitor: CloudKit records/resolve on the short GUID returns the album's zone plus an anonymous access
+// token, then records/query on the shared database lists CPLAsset/CPLMaster record pairs.
 
 import { requireAuth } from '../lib/auth';
 import { getEnv } from '../lib/env';
-import { errMsg, fetchWithTimeout, fieldsFunc, goRound, jsonResponse, methodNotAllowed, nowRFC3339, obj, readLimited, readLimitedText, sha1Hex, str } from '../lib/http';
+import { errMsg, fetchWithTimeout, fieldsFunc, goRound, jsonError, jsonResponse, methodNotAllowed, nowRFC3339, num, obj, readLimited, sha1Hex, str } from '../lib/http';
 
-const photosCacheTTL = 15 * 60 * 1000;
+const photosCacheTTL = 10 * 60 * 1000; // under the ~15 min lifetime of Apple's download URLs
 const photoLocationCacheTTL = 24 * 60 * 60 * 1000;
 const maxPhotosPerRequest = 500;
-const maxAlbumHTMLBytes = 12 * 1024 * 1024;
+const maxQueryPages = 10;
+const queryPageSize = 200; // records, not photos: each photo is a CPLAsset + CPLMaster pair
 const maxLocateIDsPerReq = 6;
 const exifRangeMaxBytes = 262144;
 const maxLocationCacheSize = 2000;
 const minValidPhotoEpochMs = 315532800000;
 const maxValidPhotoEpochMs = 4102444800000;
-const maxValidTzOffsetMs = 14 * 3600 * 1000;
+const maxValidTzOffsetSec = 14 * 3600;
 const reverseGeocodeBaseURL = 'https://api.bigdatacloud.net/data/reverse-geocode-client';
 
-const reGooglePhotoPW = /"(https:\/\/lh3\.googleusercontent\.com\/pw\/[^"\\=]+)(?:=[^"\\]*)?"\s*,\s*(\d{2,5})\s*,\s*(\d{2,5})/g;
-const reGooglePhotoLegacy = /"(https:\/\/lh3\.googleusercontent\.com\/[A-Za-z0-9_-]{32,})(?:=[^"\\]*)?"\s*,\s*(\d{3,5})\s*,\s*(\d{3,5})/g;
-const reValidGooglePhotoURL = /^https:\/\/lh3\.googleusercontent\.com\/(?:pw\/[^"\\=]+|[A-Za-z0-9_-]{32,})$/;
+const ckResolveURL =
+  'https://ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/public/records/resolve?remapEnums=true&getCurrentSyncToken=true';
+const ckHeaders = { 'Content-Type': 'text/plain', Origin: 'https://photos.icloud.com', 'User-Agent': 'Glance/1.0' };
+const reICloudAlbumToken = /^https:\/\/(?:www\.)?photos\.icloud\.com\/shared\/album\/([A-Za-z0-9_-]{10,64})\/?(?:[?#].*)?$/i;
+const reAppleContentHost = /^https:\/\/[a-z0-9-]+\.icloud-content\.com(?:\.cn)?\//i;
+const videoUTIs = ['public.mpeg-4', 'com.apple.quicktime-movie', 'public.movie', 'public.avi', 'public.mpeg'];
 
 interface PhotoItem {
   id: string;
@@ -30,11 +41,15 @@ interface PhotoItem {
   takenAt?: number;
   takenDate?: string;
   location?: string;
-  baseURL: string; // not serialized
+  // not serialized
+  albumURL: string;
+  fullSrc: string;
+  tileSrc: string;
+  originalSrc: string;
 }
 
 const photosCache = new Map<string, { photos: PhotoItem[]; fetchedAt: number }>();
-const photoBaseURLByID = new Map<string, string>();
+const photoByID = new Map<string, PhotoItem>();
 let photoLocationCache = new Map<string, { location: string; fetchedAt: number }>();
 let geoLabelCache = new Map<string, string>();
 
@@ -51,43 +66,44 @@ export async function photosHandler(req: Request): Promise<Response> {
   const denied = await requireAuth(req);
   if (denied) return denied;
   const q = new URL(req.url).searchParams;
+  const imgID = (q.get('img') ?? '').trim();
+  if (imgID) return handlePhotoImage(req, imgID, q.get('v') === 'full' ? 'full' : 'tile');
   const locateRaw = (q.get('locate') ?? '').trim();
   if (locateRaw) return handleLocatePhotos(req, locateRaw);
 
-  const albumURLs = parsePhotoAlbumURLsFromEnv();
+  const { urls: albumURLs, invalid } = parsePhotoAlbumURLsFromEnv();
   const force = q.get('refresh') === '1';
 
   const allPhotos: PhotoItem[] = [];
-  const warnings: string[] = [];
+  const warnings: string[] = invalid.map((n) => `Album ${n}: not an iCloud shared album link (https://photos.icloud.com/shared/album/...)`);
   const seen = new Set<string>();
-  await Promise.all(
-    albumURLs.map(async (u, i) => {
-      let items: PhotoItem[];
-      try {
-        items = await fetchAlbumPhotosCached(u, force);
-      } catch (e) {
+  const results = await Promise.all(
+    albumURLs.map((u, i) =>
+      fetchAlbumPhotosCached(u, force).catch((e) => {
         console.log(`[photos] album ${i + 1} fetch failed: ${errMsg(e)}`);
         warnings.push(`Album ${i + 1}: ${errMsg(e)}`);
-        return;
-      }
-      for (const item of items) {
-        if (allPhotos.length >= maxPhotosPerRequest) break;
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
-        allPhotos.push(item);
-      }
-    }),
+        return [] as PhotoItem[];
+      }),
+    ),
   );
+  for (const items of results) {
+    for (const item of items) {
+      if (allPhotos.length >= maxPhotosPerRequest) break;
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      allPhotos.push(item);
+    }
+  }
 
   const now = Date.now();
   const out = allPhotos.map((p) => {
-    const entry = photoLocationCache.get(p.baseURL);
+    const entry = photoLocationCache.get(p.id);
     return entry && entry.location && now - entry.fetchedAt < photoLocationCacheTTL ? { ...p, location: entry.location } : p;
   });
 
   const body: Record<string, unknown> = {
     fetchedAt: nowRFC3339(),
-    configured: albumURLs.length > 0,
+    configured: albumURLs.length + invalid.length > 0,
     albumCount: albumURLs.length,
     photoCount: out.length,
     photos: out.map(serialize),
@@ -96,217 +112,222 @@ export async function photosHandler(req: Request): Promise<Response> {
   return jsonResponse(body, 200, 'private, no-store', req.method === 'HEAD');
 }
 
-function parsePhotoAlbumURLsFromEnv(): string[] {
+function parsePhotoAlbumURLsFromEnv(): { urls: string[]; invalid: number[] } {
   let raw = getEnv('PHOTOS_ALBUM_URLS').trim();
   if (!raw) raw = getEnv('PHOTOS_ALBUM_URL').trim();
-  if (!raw) return [];
+  if (!raw) return { urls: [], invalid: [] };
+  let list: string[] | null = null;
   if (raw.startsWith('[')) {
     try {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string')) {
-        return parsed.map(normalizeAlbumURL).filter(Boolean);
-      }
+      if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string')) list = parsed;
     } catch {
       /* fall through to separated list */
     }
   }
-  return fieldsFunc(raw, ',\n\r').map(normalizeAlbumURL).filter(Boolean);
-}
-
-function normalizeAlbumURL(raw: string): string {
-  const u = raw.replace(/^["']+|["']+$/g, '').trim();
-  if (!u) return '';
-  const lower = u.toLowerCase();
-  if (!lower.startsWith('https://') && !lower.startsWith('http://')) return '';
-  return u;
+  if (!list) list = fieldsFunc(raw, ',\n\r');
+  const urls: string[] = [];
+  const invalid: number[] = [];
+  list
+    .map((s) => s.replace(/^["']+|["']+$/g, '').trim())
+    .filter(Boolean)
+    .forEach((u, i) => {
+      if (reICloudAlbumToken.test(u)) urls.push(u);
+      else invalid.push(i + 1);
+    });
+  return { urls, invalid };
 }
 
 async function fetchAlbumPhotosCached(albumURL: string, force: boolean): Promise<PhotoItem[]> {
-  if (!force) {
-    const entry = photosCache.get(albumURL);
-    if (entry && Date.now() - entry.fetchedAt < photosCacheTTL) return entry.photos;
-  }
-  let resp: Response;
+  const entry = photosCache.get(albumURL);
+  if (!force && entry && Date.now() - entry.fetchedAt < photosCacheTTL) return entry.photos;
+  let items: PhotoItem[];
   try {
-    // Non-browser UA so photos.app.goo.gl answers with a plain 302 to photos.google.com/share/...
-    resp = await fetchWithTimeout(albumURL, { timeoutMs: 12000, headers: { 'User-Agent': 'Glance/1.0', Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } });
+    items = await fetchICloudAlbum(albumURL);
   } catch (e) {
-    const entry = photosCache.get(albumURL);
+    // Stale photo metadata is still useful; its image URLs are refreshed on the next successful fetch.
     if (entry && entry.photos.length > 0) return entry.photos;
     throw e;
   }
-  if (resp.status < 200 || resp.status >= 300) {
-    resp.body?.cancel().catch(() => {});
-    throw new Error(`HTTP ${resp.status}`);
-  }
-  try {
-    if (new URL(resp.url).host.toLowerCase().includes('accounts.google.')) {
-      resp.body?.cancel().catch(() => {});
-      throw new Error('album requires sign-in — enable link sharing');
-    }
-  } catch (e) {
-    if (errMsg(e).startsWith('album requires')) throw e;
-  }
-  const html = await readLimitedText(resp, maxAlbumHTMLBytes);
-  const items = await parseGooglePhotosAlbumHTML(html);
-  if (items.length === 0) throw new Error('no photos found in shared album page');
   photosCache.set(albumURL, { photos: items, fetchedAt: Date.now() });
-  for (const it of items) if (it.id && it.baseURL) photoBaseURLByID.set(it.id, it.baseURL);
+  for (const it of items) photoByID.set(it.id, it);
   return items;
 }
 
-async function parseGooglePhotosAlbumHTML(html: string): Promise<PhotoItem[]> {
-  const fromInit = await parseGooglePhotosFromInitData(html);
-  if (fromInit.found) return fromInit.items;
-  return parseGooglePhotosFromRegex(html);
-}
-
-const isWS = (c: string) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
-
-/** Like json.Decoder.Decode: parse the first JSON value starting at pos, ignoring what follows. */
-function decodeFirstJSONArray(s: string, pos: number): unknown {
-  let depth = 0;
-  let inStr = false;
-  for (let i = pos; i < s.length; i++) {
-    const c = s[i];
-    if (inStr) {
-      if (c === '\\') i++;
-      else if (c === '"') inStr = false;
-      continue;
-    }
-    if (c === '"') inStr = true;
-    else if (c === '[' || c === '{') depth++;
-    else if (c === ']' || c === '}') {
-      depth--;
-      if (depth === 0) return JSON.parse(s.slice(pos, i + 1));
-    }
-  }
-  throw new Error('unterminated JSON');
-}
-
-const isInt = (v: unknown): v is number => typeof v === 'number' && isFinite(v) && Math.trunc(v) === v;
-
-async function parseGooglePhotosFromInitData(html: string): Promise<{ items: PhotoItem[]; found: boolean }> {
-  const marker = 'AF_initDataCallback(';
-  const seen = new Set<string>();
-  const out: PhotoItem[] = [];
-  let found = false;
-  let searchFrom = 0;
-  for (;;) {
-    const idx = html.indexOf(marker, searchFrom);
-    if (idx < 0) break;
-    const blockStart = idx + marker.length;
-    const endRel = html.indexOf('</script>', blockStart);
-    const blockEnd = endRel >= 0 ? endRel : html.length;
-    searchFrom = blockStart;
-    const block = html.slice(blockStart, blockEnd);
-    const dataIdx = block.indexOf('data:');
-    if (dataIdx < 0) continue;
-    let pos = dataIdx + 5;
-    while (pos < block.length && isWS(block[pos])) pos++;
-    if (block.startsWith('function', pos)) {
-      const ret = block.indexOf('return', pos);
-      if (ret < 0) continue;
-      pos = ret + 6;
-      while (pos < block.length && isWS(block[pos])) pos++;
-    }
-    if (pos >= block.length || block[pos] !== '[') continue;
-    let root: unknown;
+async function ckPost(url: string, body: unknown): Promise<Record<string, unknown>> {
+  const resp = await fetchWithTimeout(url, { method: 'POST', timeoutMs: 12000, headers: ckHeaders, body: JSON.stringify(body) });
+  const text = new TextDecoder().decode(await readLimited(resp, 8 * 1024 * 1024));
+  if (resp.status < 200 || resp.status >= 300) {
+    let reason = '';
     try {
-      root = decodeFirstJSONArray(block, pos);
+      reason = str(obj(JSON.parse(text)).reason);
     } catch {
-      continue;
+      /* not JSON */
     }
-    if (!Array.isArray(root) || root.length < 2 || !Array.isArray(root[1]) || root[1].length === 0) continue;
-
-    let listMatched = false;
-    for (const entry of root[1] as unknown[]) {
-      if (!Array.isArray(entry) || entry.length < 2) continue;
-      const tuple = entry[1];
-      if (!Array.isArray(tuple) || tuple.length < 3) continue;
-      const rawURL = tuple[0];
-      if (typeof rawURL !== 'string' || !rawURL.startsWith('https://lh3.googleusercontent.com/')) continue;
-      if (!isInt(tuple[1]) || !isInt(tuple[2])) continue;
-      const w = tuple[1];
-      const h = tuple[2];
-      listMatched = true;
-      if (isGooglePhotosVideoItem(entry)) continue;
-      const base = normalizeGooglePhotoBaseURL(rawURL);
-      if (!base || seen.has(base)) continue;
-      if (w < 200 || h < 200 || w > 30000 || h > 30000) continue;
-      seen.add(base);
-      const { takenAt, takenDate } = extractGooglePhotosDate(entry);
-      out.push(await buildPhotoItem(base, w, h, takenAt, takenDate));
-      if (out.length >= maxPhotosPerRequest) break;
-    }
-    if (listMatched) {
-      found = true;
-      if (out.length >= maxPhotosPerRequest) break;
-    }
+    throw new Error(`iCloud HTTP ${resp.status}${reason ? ': ' + reason : ''}`);
   }
-  return { items: out, found };
+  return obj(JSON.parse(text));
 }
 
-async function parseGooglePhotosFromRegex(html: string): Promise<PhotoItem[]> {
-  let matches = [...html.matchAll(reGooglePhotoPW)];
-  if (matches.length === 0) matches = [...html.matchAll(reGooglePhotoLegacy)];
-  const seen = new Set<string>();
+async function fetchICloudAlbum(albumURL: string): Promise<PhotoItem[]> {
+  const token = reICloudAlbumToken.exec(albumURL)![1];
+  const resolved = await ckPost(ckResolveURL, { shortGUIDs: [{ value: token }] });
+  const result = obj(Array.isArray(resolved.results) ? resolved.results[0] : null);
+  const serverErr = obj(result.serverErrorCode !== undefined ? result : null);
+  if (serverErr.serverErrorCode) throw new Error(`iCloud: ${str(serverErr.reason) || str(serverErr.serverErrorCode)}`);
+  const zoneID = result.zoneID;
+  const access = obj(result.anonymousPublicAccess);
+  const accessToken = str(access.token);
+  let partition = str(access.databasePartition).replace(/:443$/, '');
+  if (!zoneID || !accessToken) throw new Error('album is not public — turn on Public Website in the album’s sharing options');
+  if (!/^https:\/\/[a-z0-9-]+\.icloud\.com(?:\.cn)?$/i.test(partition)) partition = 'https://ckdatabasews.icloud.com';
+
+  const qs = new URLSearchParams({ remapEnums: 'true', getCurrentSyncToken: 'true', sharing_url_key: token, publicAccessAuthToken: accessToken });
+  const queryURL = `${partition}/database/1/com.apple.photos.cloud/production/shared/records/query?${qs}`;
+
+  const masters = new Map<string, Record<string, unknown>>();
+  const assets: Record<string, unknown>[] = [];
+  let marker = '';
+  for (let page = 0; page < maxQueryPages; page++) {
+    const body: Record<string, unknown> = {
+      query: {
+        recordType: 'CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted',
+        filterBy: [{ fieldName: 'direction', comparator: 'EQUALS', fieldValue: { value: 'DESCENDING', type: 'STRING' } }],
+      },
+      zoneID,
+      resultsLimit: queryPageSize,
+    };
+    if (marker) body.continuationMarker = marker;
+    const res = await ckPost(queryURL, body);
+    for (const r of Array.isArray(res.records) ? res.records : []) {
+      const rec = obj(r);
+      if (rec.recordType === 'CPLMaster') masters.set(str(rec.recordName), obj(rec.fields));
+      else if (rec.recordType === 'CPLAsset') assets.push(rec);
+    }
+    marker = str(res.continuationMarker);
+    if (!marker || assets.length >= maxPhotosPerRequest) break;
+  }
+
   const out: PhotoItem[] = [];
-  for (const m of matches) {
-    const base = m[1].trim();
-    if (!base || seen.has(base)) continue;
-    const w = parseInt(m[2], 10);
-    const h = parseInt(m[3], 10);
-    if (w < 200 || h < 200 || w > 30000 || h > 30000) continue;
-    seen.add(base);
-    out.push(await buildPhotoItem(base, w, h, 0, ''));
+  for (const asset of assets) {
+    const af = obj(asset.fields);
+    const masterName = str(obj(obj(af.masterRef).value).recordName);
+    const mf = masters.get(masterName);
+    if (!mf) continue;
+    const item = await buildPhotoItem(albumURL, str(asset.recordName), af, mf);
+    if (item) out.push(item);
     if (out.length >= maxPhotosPerRequest) break;
   }
+  if (out.length === 0) throw new Error(assets.length ? 'album has only videos' : 'album has no photos yet');
   return out;
 }
 
-async function buildPhotoItem(baseURL: string, w: number, h: number, takenAt: number, takenDate: string): Promise<PhotoItem> {
-  const id = (await sha1Hex(baseURL)).slice(0, 16);
-  const item: PhotoItem = { id, fullUrl: baseURL + '=w1600-h1200', tileUrl: baseURL + '=w1000-h1000', width: w, height: h, aspect: goRound((w / h) * 1000) / 1000, baseURL };
-  if (takenAt) item.takenAt = takenAt;
-  if (takenDate) item.takenDate = takenDate;
+const fval = (f: Record<string, unknown>, k: string): unknown => obj(f[k]).value;
+
+interface Resource {
+  url: string;
+  width: number;
+  height: number;
+}
+
+/** An image resource (e.g. resJPEGMed) from a record's fields, if present. */
+function resource(f: Record<string, unknown>, name: string): Resource | null {
+  const url = str(obj(fval(f, name + 'Res')).downloadURL);
+  if (!reAppleContentHost.test(url)) return null;
+  return { url: url.replace('${f}', 'photo.jpg'), width: num(fval(f, name + 'Width')), height: num(fval(f, name + 'Height')) };
+}
+
+/** Edited photos carry rendered JPEGs on the CPLAsset; otherwise the master's JPEG derivatives are the photo. */
+function pickResource(af: Record<string, unknown>, mf: Record<string, unknown>, names: string[]): Resource | null {
+  for (const f of [af, mf]) {
+    for (const n of names) {
+      const r = resource(f, n);
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
+async function buildPhotoItem(albumURL: string, assetName: string, af: Record<string, unknown>, mf: Record<string, unknown>): Promise<PhotoItem | null> {
+  const uti = str(fval(mf, 'itemType')).toLowerCase();
+  if (videoUTIs.includes(uti) || uti.includes('movie') || uti.includes('video')) return null;
+  const isJPEG = uti === 'public.jpeg';
+  const full = pickResource(af, mf, isJPEG ? ['resJPEGFull', 'resJPEGLarge', 'resJPEGMed', 'resOriginal'] : ['resJPEGFull', 'resJPEGLarge', 'resJPEGMed']);
+  const tile = pickResource(af, mf, ['resJPEGMed', 'resJPEGLarge', 'resJPEGFull', 'resJPEGThumb']) ?? full;
+  if (!full || !tile) return null;
+  const original = resource(mf, 'resOriginal');
+
+  let w = full.width || num(fval(mf, 'resOriginalWidth'));
+  let h = full.height || num(fval(mf, 'resOriginalHeight'));
+  if (w <= 0 || h <= 0) return null;
+  // EXIF orientations 5–8 are rotated 90°: the stored pixel size is sideways relative to how it displays.
+  const orientation = num(fval(af, 'orientation')) || num(fval(mf, 'originalOrientation'));
+  if (orientation >= 5 && orientation <= 8) [w, h] = [h, w];
+
+  const id = (await sha1Hex(albumURL + '|' + assetName)).slice(0, 16);
+  const item: PhotoItem = {
+    id,
+    fullUrl: `/api/photos?img=${id}&v=full`,
+    tileUrl: `/api/photos?img=${id}&v=tile`,
+    width: w,
+    height: h,
+    aspect: goRound((w / h) * 1000) / 1000,
+    albumURL,
+    fullSrc: full.url,
+    tileSrc: tile.url,
+    originalSrc: original && (uti === 'public.jpeg' || uti === 'public.heic') ? original.url : '',
+  };
+  const takenAt = num(fval(af, 'assetDate'));
+  if (takenAt >= minValidPhotoEpochMs && takenAt <= maxValidPhotoEpochMs) {
+    let tzSec = num(fval(af, 'timeZoneOffset'));
+    if (Math.abs(tzSec) > maxValidTzOffsetSec) tzSec = 0;
+    const d = new Date(takenAt + tzSec * 1000);
+    item.takenAt = takenAt;
+    item.takenDate = `${MONTH_ABBR[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+  }
   return item;
 }
 
 const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-function extractGooglePhotosDate(entry: unknown[]): { takenAt: number; takenDate: string } {
-  if (entry.length < 3 || !isInt(entry[2])) return { takenAt: 0, takenDate: '' };
-  const takenAt = entry[2];
-  if (takenAt < minValidPhotoEpochMs || takenAt > maxValidPhotoEpochMs) return { takenAt: 0, takenDate: '' };
-  let tz = 0;
-  if (entry.length >= 5 && isInt(entry[4]) && entry[4] >= -maxValidTzOffsetMs && entry[4] <= maxValidTzOffsetMs) tz = entry[4];
-  const d = new Date(takenAt + tz);
-  return { takenAt, takenDate: `${MONTH_ABBR[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}` };
+/** Finds a photo by id, refetching albums whose cached download URLs may have expired. */
+async function lookupPhoto(id: string): Promise<PhotoItem | null> {
+  let p = photoByID.get(id);
+  const fresh = (x: PhotoItem) => {
+    const e = photosCache.get(x.albumURL);
+    return !!e && Date.now() - e.fetchedAt < photosCacheTTL;
+  };
+  if (p && fresh(p)) return p;
+  const albums = p ? [p.albumURL] : parsePhotoAlbumURLsFromEnv().urls;
+  await Promise.all(albums.map((u) => fetchAlbumPhotosCached(u, false).catch(() => null)));
+  p = photoByID.get(id);
+  return p ?? null;
 }
 
-function isGooglePhotosVideoItem(entry: unknown[]): boolean {
-  for (let i = 2; i < entry.length; i++) if (containsVideoMetadata(entry[i], 0)) return true;
-  return false;
-}
+// ---------- ?img= ----------
 
-function containsVideoMetadata(node: unknown, depth: number): boolean {
-  if (node === null || node === undefined || depth > 6) return false;
-  if (Array.isArray(node)) return node.some((e) => containsVideoMetadata(e, depth + 1));
-  if (typeof node === 'object') {
-    const o = node as Record<string, unknown>;
-    if (o['76647426'] !== undefined && o['76647426'] !== null) return true;
-    return Object.values(o).some((v) => containsVideoMetadata(v, depth + 1));
+async function handlePhotoImage(req: Request, id: string, variant: 'full' | 'tile'): Promise<Response> {
+  if (!/^[0-9a-f]{16}$/.test(id)) return jsonError(400, 'invalid photo id');
+  const p = await lookupPhoto(id);
+  if (!p) return jsonError(404, 'photo not found');
+  let upstream: Response;
+  try {
+    upstream = await fetchWithTimeout(variant === 'full' ? p.fullSrc : p.tileSrc, { timeoutMs: 20000, headers: { 'User-Agent': 'Glance/1.0' } });
+  } catch (e) {
+    return jsonError(502, `image fetch failed: ${errMsg(e)}`);
   }
-  if (typeof node === 'string') return node.includes('video-downloads.googleusercontent.com');
-  return false;
-}
-
-function normalizeGooglePhotoBaseURL(raw: string): string {
-  let u = raw.trim();
-  const eq = u.indexOf('=');
-  if (eq >= 0) u = u.slice(0, eq);
-  return reValidGooglePhotoURL.test(u) ? u : '';
+  if (upstream.status !== 200) {
+    upstream.body?.cancel().catch(() => {});
+    return jsonError(502, `image fetch failed: HTTP ${upstream.status}`);
+  }
+  const headers = new Headers({
+    'Content-Type': 'image/jpeg',
+    // The id names a fixed asset+variant, so the browser can keep it; private because the dashboard is PIN-locked.
+    'Cache-Control': 'private, max-age=604800',
+  });
+  const len = upstream.headers.get('Content-Length');
+  if (len) headers.set('Content-Length', len);
+  return new Response(req.method === 'HEAD' ? null : upstream.body, { status: 200, headers });
 }
 
 // ---------- ?locate= ----------
@@ -321,11 +342,10 @@ async function handleLocatePhotos(req: Request, locateRaw: string): Promise<Resp
     ids.push(id);
     if (ids.length >= maxLocateIDsPerReq) break;
   }
-  const resolved = await resolvePhotoBaseURLs(ids);
   const locations: Record<string, string> = {};
   await Promise.all(
-    [...resolved].map(async ([id, base]) => {
-      const loc = await fetchPhotoLocation(base);
+    ids.map(async (id) => {
+      const loc = await fetchPhotoLocation(id);
       if (loc) locations[id] = loc;
     }),
   );
@@ -333,36 +353,24 @@ async function handleLocatePhotos(req: Request, locateRaw: string): Promise<Resp
   return jsonResponse({ locations: sorted }, 200, 'private, no-store', req.method === 'HEAD');
 }
 
-async function resolvePhotoBaseURLs(ids: string[]): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  let missing = false;
-  for (const id of ids) {
-    const u = photoBaseURLByID.get(id);
-    if (u) out.set(id, u);
-    else missing = true;
-  }
-  if (!missing) return out;
-  await Promise.all(parsePhotoAlbumURLsFromEnv().map((u) => fetchAlbumPhotosCached(u, false).catch(() => null)));
-  for (const id of ids) {
-    if (out.has(id)) continue;
-    const u = photoBaseURLByID.get(id);
-    if (u) out.set(id, u);
-  }
-  return out;
-}
-
-function setCachedPhotoLocation(base: string, location: string): void {
-  if (!base) return;
+function setCachedPhotoLocation(id: string, location: string): void {
   if (photoLocationCache.size >= maxLocationCacheSize) photoLocationCache = new Map();
-  photoLocationCache.set(base, { location, fetchedAt: Date.now() });
+  photoLocationCache.set(id, { location, fetchedAt: Date.now() });
 }
 
-async function fetchPhotoLocation(base: string): Promise<string> {
-  const cached = photoLocationCache.get(base);
+async function fetchPhotoLocation(id: string): Promise<string> {
+  const cached = photoLocationCache.get(id);
   if (cached && Date.now() - cached.fetchedAt < photoLocationCacheTTL) return cached.location;
+  const p = await lookupPhoto(id);
+  if (!p) return '';
+  // Apple's JPEG derivatives drop GPS, so read EXIF from the head of the original file.
+  if (!p.originalSrc) {
+    setCachedPhotoLocation(id, '');
+    return '';
+  }
   let resp: Response;
   try {
-    resp = await fetchWithTimeout(base + '=d', { timeoutMs: 12000, headers: { 'User-Agent': 'Glance/1.0', Range: `bytes=0-${exifRangeMaxBytes - 1}` } });
+    resp = await fetchWithTimeout(p.originalSrc, { timeoutMs: 12000, headers: { 'User-Agent': 'Glance/1.0', Range: `bytes=0-${exifRangeMaxBytes - 1}` } });
   } catch {
     return '';
   }
@@ -379,12 +387,12 @@ async function fetchPhotoLocation(base: string): Promise<string> {
   if (head.length < 32) return '';
   const gps = extractEXIFGPS(head);
   if (!gps) {
-    setCachedPhotoLocation(base, '');
+    setCachedPhotoLocation(id, '');
     return '';
   }
   try {
     const loc = await reverseGeocodeLocation(gps.lat, gps.lon);
-    setCachedPhotoLocation(base, loc);
+    setCachedPhotoLocation(id, loc);
     return loc;
   } catch (e) {
     console.log(`[photos/geo] reverse geocode failed (${gps.lat.toFixed(2)}, ${gps.lon.toFixed(2)}): ${errMsg(e)}`);

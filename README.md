@@ -130,7 +130,7 @@ Set these in `.env.local` (for local hosting) or **Project Settings → Environm
 | `GLANCE_PASSCODE` | Vercel only | 4-digit PIN to unlock the dashboard. Optional locally (unset = open access). |
 | `GLANCE_SESSION_SECRET` | Vercel only | Random 32+ char secret (`openssl rand -hex 32`) for HMAC-SHA256 signing of the 1-year `HttpOnly` session cookie. Rotating either the PIN or secret logs out all devices. |
 | `CALENDAR_ICS_URLS` | Optional | Private `.ics` / `webcal://` calendar URL(s). Accepts a single URL, comma/newline-separated URLs, or a color-coded JSON array: `[{"name":"Personal","color":"#38bdf8","url":"https://..."}]`. Alias: `CALENDAR_ICS_URL`. |
-| `PHOTOS_ALBUM_URLS` | Optional | One or more Google Photos link-shared album URLs (comma/newline-separated or JSON array). Alias: `PHOTOS_ALBUM_URL`. |
+| `PHOTOS_ALBUM_URLS` | Optional | One or more iCloud shared album links (`https://photos.icloud.com/shared/album/...`, with Public Website turned on), comma/newline-separated or a JSON array. Alias: `PHOTOS_ALBUM_URL`. On the Cloudflare Worker only; the Go API still reads Google Photos links. |
 | `NEWS_FEEDS` | Optional | JSON array of up to 4 RSS/Atom feeds (one column each), e.g. `[{"name":"Hacker News","url":"https://news.ycombinator.com/rss"}]`. |
 | `GEMINI_API_KEY` | Optional | Free key from [Google AI Studio](https://aistudio.google.com/apikey) to enable 2–3 sentence AI TL;DR summaries in the Headlines popover. |
 | `GEMINI_MODEL` | Optional | Override the Gemini model used by `/api/summary` (default: `gemini-flash-lite-latest`). |
@@ -208,7 +208,7 @@ Each of the 15 built-in US & Chinese holiday themes under `photos.holidayThemes`
 - **Calendar Dashboard (Slide 3):** Swipeable Monday–Sunday month grid with Chinese lunar dates (1900–2100), built-in US Holidays, month/year nav, next-trip countdown pill, scrollable day agenda with `"NOW"` badges, and private `.ics` sync.
 - **World Dashboard (Slide 4):** Equirectangular day/night map centered on Home with tappable **Sun** (subsolar coords, declination, Home sunrise–sunset), **Moon** (phase, illumination, sublunar coords, lunar day, tide regime), **Aurora ovals** (NOAA SWPC Kp-scaled width & color depth), **ISS** live orbit & footprint, **USGS M4.5+ earthquakes**, **active tropical cyclones** (NHC + GDACS), and city-derived **FX currency cards** (or custom `world.fxPairs`).
 - **Headlines Dashboard (Slide 5):** Up to 4 RSS/Atom feeds in equal columns; tap any item for a summary, QR code to open on your phone, and optional Gemini AI TL;DR.
-- **Photos Frame (Slide 6):** Full-bleed aspect-ratio-aware smart collages from Google Photos shared albums with EXIF date/location overlay, seasonal US & Chinese holiday ornaments, and tap/swipe navigation.
+- **Photos Frame (Slide 6):** Full-bleed aspect-ratio-aware smart collages from iCloud shared albums with EXIF date/location overlay, seasonal US & Chinese holiday ornaments, and tap/swipe navigation.
 - **Night Ambient Mode:** During `nightMode` hours (11 PM–7 AM default), shows a dimmed analog clock with ticking second hand, date, Home weather, and sunrise countdown with subtle anti-burn-in pixel drift; pauses background timers and canvas animation until tapped.
 - **24/7 iPad mini 2 (iOS 12) Stability:** Preact + Vite classic ES5 Safari 12 bundle (~127 KB gzipped + ~21 KB polyfills, no `<script type="module">` traps), offline `localStorage`/Service Worker resilience, auto-reload on new deployments, and a silent daily 3:30 AM reload.
 

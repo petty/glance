@@ -882,7 +882,7 @@ export function PhotosDashboard(props: PhotosDashboardProps) {
               {isLoading
                 ? 'Loading shared album…'
                 : !isConfigured
-                  ? 'Google Photos Frame'
+                  ? 'Photos Frame'
                   : loadError
                     ? 'Unable to load album'
                     : 'No photos found'}
@@ -891,12 +891,12 @@ export function PhotosDashboard(props: PhotosDashboardProps) {
               {isLoading
                 ? 'Fetching photos & building collages'
                 : !isConfigured
-                  ? 'Set PHOTOS_ALBUM_URL in Vercel Env Vars (or .env.local) to a Google Photos shared album link (https://photos.app.goo.gl/...).'
+                  ? 'Set the PHOTOS_ALBUM_URLS secret to an iCloud shared album link (https://photos.icloud.com/shared/album/...).'
                   : loadError
                     ? loadError
                     : resp && resp.warnings && resp.warnings.length > 0
                       ? resp.warnings[0]
-                      : 'Check that link sharing is enabled on your Google Photos album.'}
+                      : 'Check that Public Website is turned on for your iCloud shared album.'}
             </div>
             {!isLoading ? (
               <button
