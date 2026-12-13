@@ -73,62 +73,6 @@
       "lat": 38.9907,
       "lon": -77.5312,
       "timezone": "America/New_York"
-    },
-    {
-      "id": "los-angeles",
-      "name": "Los Angeles",
-      "region": "CA",
-      "lat": 34.0522,
-      "lon": -118.2437,
-      "timezone": "America/Los_Angeles"
-    },
-    {
-      "id": "new-york",
-      "name": "New York",
-      "region": "NY",
-      "lat": 40.7128,
-      "lon": -74.006,
-      "timezone": "America/New_York"
-    },
-    {
-      "id": "shanghai",
-      "name": "Shanghai",
-      "region": "CN",
-      "lat": 31.2304,
-      "lon": 121.4737,
-      "timezone": "Asia/Shanghai"
-    },
-    {
-      "id": "tokyo",
-      "name": "Tokyo",
-      "region": "JP",
-      "lat": 35.6762,
-      "lon": 139.6503,
-      "timezone": "Asia/Tokyo"
-    },
-    {
-      "id": "london",
-      "name": "London",
-      "region": "UK",
-      "lat": 51.5072,
-      "lon": -0.1276,
-      "timezone": "Europe/London"
-    },
-    {
-      "id": "singapore",
-      "name": "Singapore",
-      "region": "SG",
-      "lat": 1.3521,
-      "lon": 103.8198,
-      "timezone": "Asia/Singapore"
-    },
-    {
-      "id": "sydney",
-      "name": "Sydney",
-      "region": "AU",
-      "lat": -33.8688,
-      "lon": 151.2093,
-      "timezone": "Australia/Sydney"
     }
   ],
   "stocks": {

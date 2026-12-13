@@ -1422,7 +1422,8 @@ function DashboardShell(props: DashboardShellProps) {
               </div>
             )}
 
-            {cityRows.length > 0 ? (
+            {/* A lone city is already the hero; a one-card grid would just repeat it. */}
+            {cities.length > 1 && cityRows.length > 0 ? (
               <section class="cities-grid" aria-label="Cities">
                 {cityRows.map(function (rowCities, rowIdx) {
                   var rowClass =
